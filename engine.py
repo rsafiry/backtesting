@@ -33,7 +33,11 @@ def validate_prices(data: pd.DataFrame) -> pd.DataFrame:
     if not data.columns.is_unique or not {"Open", "Close"}.issubset(data.columns):
         raise ValueError("Expected one Open and one Close column.")
     for column in ("Open", "Close"):
-        values = pd.to_numeric(data[column], errors="coerce").astype(float)
+        values = data[column]
+        if values.dtype.kind not in "iuf":
+            # Parse numeric strings without turning booleans or dates into prices.
+            values = pd.to_numeric(values.astype("string"), errors="coerce")
+        values = values.astype(float)
         invalid = ~np.isfinite(values) | (values <= 0)
         if invalid.any():
             raise ValueError(f"Invalid {column} price on {dates[invalid][0].date()}.")
@@ -47,14 +51,20 @@ def sma_signal(close: pd.Series, fast: int, slow: int) -> pd.Series:
         raise ValueError("Windows must satisfy 0 < fast < slow.")
     short_ma = close.rolling(fast).mean()
     long_ma = close.rolling(slow).mean()
-    return (short_ma > long_ma).astype(float).where(long_ma.notna())
+    # Different window lengths can round equal averages a few ulps apart.
+    tied = np.isclose(short_ma, long_ma, rtol=1e-14, atol=0)
+    return ((short_ma > long_ma) & ~tied).astype(float).where(long_ma.notna())
 
 
 def _statistics(equity: pd.Series, initial_cash: float, risk_free: float):
+    if not np.isfinite(equity).all() or (equity <= 0).any():
+        raise ValueError("Portfolio value out of range. Check prices and initial cash.")
     # The first return includes the move from the opening balance to the first close.
     returns = equity / equity.shift(fill_value=initial_cash) - 1
     drawdown = equity / equity.cummax().clip(lower=initial_cash) - 1
-    growth = equity.iloc[-1] / initial_cash
+    growth = float(equity.iloc[-1]) / initial_cash
+    if not isfinite(growth) or not np.isfinite(returns).all():
+        raise ValueError("Portfolio return out of range. Check prices.")
     daily_rate = (1 + risk_free) ** (1 / SESSIONS) - 1
     std = returns.std(ddof=1) if len(returns) > 1 else np.nan
     sharpe = (
@@ -105,19 +115,23 @@ class BacktestingEngine:
 
         self.data = validate_prices(data)
         self.symbol = (
-            symbol or data.attrs.get("symbol") or getattr(data, "name", None) or "Asset"
+            symbol or data.attrs.get("symbol") or vars(data).get("name") or "Asset"
         )
         self.initial_cash = float(initial_cash)
-        self.allocation = allocation
-        self.commission = commission_bps / 10_000
-        self.slippage = slippage_bps / 10_000
-        self.risk_free_rate = risk_free_rate
+        self.allocation = float(allocation)
+        self.commission_bps = float(commission_bps)
+        self.slippage_bps = float(slippage_bps)
+        self.commission = self.commission_bps / 10_000
+        self.slippage = self.slippage_bps / 10_000
+        self.risk_free_rate = float(risk_free_rate)
         if "signal" in self.data:
             if not self.data["signal"].isin([-1, 0, 1]).all():
                 raise ValueError("Signals must be 1 (long), 0 or -1 (cash).")
+            self.windows = None
             self.strategy = "Custom signal"
         else:
             self.data["signal"] = sma_signal(self.data["Close"], fast, slow)
+            self.windows = (int(fast), int(slow))
             self.strategy = f"SMA {fast}/{slow}"
 
         self.portfolio = {"cash": self.initial_cash, "positions": {}}
@@ -128,23 +142,37 @@ class BacktestingEngine:
     def _buy(self, budget: float, opening: float):
         price = opening * (1 + self.slippage)
         notional = budget / (1 + self.commission)
-        return notional / price, price, notional * self.commission
+        shares = notional / price
+        if not isfinite(shares) or shares <= 0:
+            raise ValueError(
+                "Position size out of range. Check prices and initial cash."
+            )
+        return shares, price, notional * self.commission
 
     def run_backtest(self, start=None) -> pd.DataFrame:
         """Run from cash. Earlier observations may inform the first opening trade."""
         bars = self.data[["Open", "Close"]].copy()
         bars["target"] = self.data["signal"].shift()
         if start is not None:
-            bars = bars.loc[pd.Timestamp(start) :]
+            day = pd.Timestamp(start)
+            if pd.isna(day):
+                raise ValueError("Expected a valid start date.")
+            bars = bars.loc[day.tz_localize(None).normalize() :]
         bars = bars.dropna(subset=["target"])
         if bars.empty:
             raise ValueError(
                 "No tradable sessions. Supply more history or use shorter windows."
             )
 
-        self._simulate(bars)
-        self.history = bars
-        self.summary = self._summarize(bars)
+        try:
+            with np.errstate(over="raise", invalid="raise"):
+                self._simulate(bars)
+                self.history = bars
+                self.summary = self._summarize(bars)
+        except FloatingPointError as exc:
+            raise ValueError(
+                "Backtest out of range. Check prices and initial cash."
+            ) from exc
         return bars
 
     def _simulate(self, bars: pd.DataFrame) -> None:

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market timing</title>
+<style>__STYLE__</style>
+<main>
+  <header>
+    <div><div class="eyebrow">Market timing</div><h1 id="title"></h1></div>
+    <div id="dates"></div>
+  </header>
+  <div id="metrics"></div>
+  <section>
+    <div class="title">
+      <div class="key">
+        <span><i style="background:var(--teal)"></i>Strategy</span>
+        <span><i style="background:var(--blue)"></i>Buy &amp; hold</span>
+        <span><i style="background:var(--gold);height:12px"></i>In cash</span>
+      </div>
+      <div class="controls">
+        <button id="balance" aria-pressed="true">Balance</button>
+        <button id="loss" aria-pressed="false">Drawdown</button>
+      </div>
+    </div>
+    <svg id="path" tabindex="0" aria-label="Daily balances or drawdowns. Use arrow keys to inspect each session."></svg>
+    <p class="note" id="readout" aria-live="polite"></p>
+  </section>
+  <div class="panels">
+    <section>
+      <div class="title">
+        <h2>What drove the gap?</h2>
+        <div class="controls">
+          <button id="amount" aria-pressed="true">Amount</button>
+          <button id="points" aria-pressed="false">Points</button>
+        </div>
+      </div>
+      <div id="parts"></div>
+      <p class="note">Effects are valued at the final close, relative to holding. Idle cash is the balance left over during a partial position. Points show the gap as a share of starting cash.</p>
+    </section>
+    <section>
+      <h2>Same time invested, different dates</h2>
+      <p id="ranking"></p>
+      <svg id="histogram" role="img" aria-label="Frequency of alternative total returns, with the actual result marked"></svg>
+      <p class="note">Each shift moves the schedule forward and wraps it around, preserving time invested, trade counts and initial and final positions. These overlapping comparisons use hindsight.</p>
+    </section>
+  </div>
+  <section id="periods">
+    <div class="title"><h2>Time in cash</h2><button id="sort" aria-pressed="false">Largest impact first</button></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>From open</th><th>Until</th><th>Sessions</th><th>Asset return</th><th>Intraday</th><th>Overnight</th><th>Price effect</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note">Periods run to the next purchase at the open or the last close. Overnight includes the move into the purchase. Trading costs and idle cash during partial positions are counted separately.</p>
+  </section>
+  <footer id="settings"></footer>
+</main>
+<script id="data" type="application/json">__RUN_DATA__</script>
+<script>__SCRIPT__</script>
+</html>

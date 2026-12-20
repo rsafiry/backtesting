@@ -77,6 +77,36 @@ class ExecutionTests(unittest.TestCase):
         engine.run_backtest()
         self.assertEqual(engine.calculate_performance(), (0, 0, 0))
 
+    def test_numpy_parameters_do_not_reduce_accounting_precision(self):
+        data = prices([7.23] * 3, [7.23] * 3, [1, 0, 1])
+        engine = BacktestingEngine(
+            data,
+            allocation=np.float32(0.25),
+            commission_bps=np.float32(0),
+            slippage_bps=np.float32(0),
+        )
+        engine.run_backtest()
+        self.assertEqual(engine.calculate_performance(), (0, 0, 0))
+        self.assertEqual(engine.summary.at["realized_pnl", "Strategy"], 0)
+
+    def test_equal_averages_do_not_trigger_a_rounding_trade(self):
+        # The two- and three-session averages both equal 9.76 at the third close.
+        data = prices([10] * 4, [9.76, 9.64, 9.88, 11])
+        engine = BacktestingEngine(data, fast=2, slow=3)
+        engine.run_backtest()
+        self.assertTrue(engine.fills.empty)
+        self.assertEqual(engine.summary.at["total_return", "Strategy"], 0)
+
+    def test_start_uses_local_session_date(self):
+        data = self.data.tz_localize("America/New_York").assign(name="sample")
+        start = data.index[3] + pd.Timedelta(hours=20)
+        engine = BacktestingEngine(data, fast=1, slow=2)
+        history = engine.run_backtest(start=start)
+        self.assertEqual(history.index[0], self.data.index[3])
+        self.assertEqual(engine.symbol, "Asset")
+        with self.assertRaises(ValueError):
+            engine.run_backtest(start=pd.NaT)
+
     def test_no_cross_and_last_close_do_not_create_a_trade(self):
         engine = BacktestingEngine(prices([8] * 4, [8, 8, 8, 9]), fast=1, slow=2)
         engine.run_backtest()
@@ -131,10 +161,23 @@ class ExecutionTests(unittest.TestCase):
             self.data.drop(columns="Open"),
             self.data.assign(Open=np.inf),
             self.data.assign(Close=np.nan),
+            self.data.assign(Open=True),
+            self.data.assign(Close=[10, 12, 13, 14, 15, True]),
+            self.data.assign(Open=self.data.index),
+            self.data.assign(Close=1 + 2j),
             self.data.assign(signal=2),
         ]:
             with self.subTest(data=data), self.assertRaises(ValueError):
                 BacktestingEngine(data)
+
+    def test_extreme_prices_cannot_produce_infinite_results(self):
+        for opening, close in [(1e-310, 1), (1, 1e305), (1, 1e200)]:
+            data = prices([1, opening, 1], [1, close, 1], [1, 1, 1])
+            with (
+                self.subTest(opening=opening, close=close),
+                self.assertRaisesRegex(ValueError, "out of range"),
+            ):
+                BacktestingEngine(data).run_backtest()
 
 
 class DownloadTests(unittest.TestCase):
